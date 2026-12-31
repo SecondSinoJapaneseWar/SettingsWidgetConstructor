@@ -133,7 +133,7 @@ void USettingCombobox::OnMenuOpenChanged()
 	// Play the sound
 	if (SettingsWidgetInternal)
 	{
-		SettingsWidgetInternal->PlayUIClickSFX();
+		SettingsWidgetInternal->OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Press"));
 	}
 }
 

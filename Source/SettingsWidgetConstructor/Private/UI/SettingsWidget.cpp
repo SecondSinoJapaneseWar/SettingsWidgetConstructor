@@ -345,7 +345,7 @@ void USettingsWidget::SetSettingButtonPressed(const FSettingTag& ButtonTag)
 
 	UpdateSettingsByTags(SettingsRowPtr->PrimaryData.SettingsToUpdate);
 
-	PlayUIClickSFX();
+	if (IsVisible()) OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Press"));
 }
 
 // Toggle checkbox
@@ -378,7 +378,7 @@ void USettingsWidget::SetSettingCheckbox(const FSettingTag& CheckboxTag, bool In
 	{
 		UpdateSettingsByTags(FoundRow->PrimaryData.SettingsToUpdate);
 		OnAnySettingSet(FoundRow->PrimaryData);
-		PlayUIClickSFX();
+		OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Press"));
 	}
 }
 
@@ -544,7 +544,7 @@ void USettingsWidget::SetSettingUserInput(const FSettingTag& UserInputTag, FName
 	{
 		UpdateSettingsByTags(SettingsRowPtr->PrimaryData.SettingsToUpdate);
 		OnAnySettingSet(SettingsRowPtr->PrimaryData);
-		PlayUIClickSFX();
+		OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Press"));
 	}
 }
 
@@ -986,7 +986,7 @@ void USettingsWidget::RemoveAllSettings()
 // Is called when In-Game menu became opened or closed
 void USettingsWidget::OnToggleSettings(bool bIsVisible)
 {
-	PlayUIClickSFX();
+	OnPlayUIClickSFX.ExecuteIfBound(this, bIsVisible ? TEXT("Press") : TEXT("Back"));
 
 	if (OnToggledSettings.IsBound())
 	{
@@ -1673,6 +1673,7 @@ void USettingsPageNavigationButton::HandleClicked()
 	if (USettingsWidget* SettingsWidget = GetTypedOuter<USettingsWidget>())
 	{
 		SettingsWidget->SetActiveSettingsPage(PageIndex);
+		SettingsWidget->OnPlayUIClickSFX.ExecuteIfBound(SettingsWidget, TEXT("Press"));
 	}
 }
 

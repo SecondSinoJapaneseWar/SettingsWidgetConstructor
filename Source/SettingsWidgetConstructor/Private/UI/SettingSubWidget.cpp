@@ -326,7 +326,7 @@ void USettingSlider::OnMouseCaptureEnd()
 	// Play the sound
 	if (SettingsWidgetInternal)
 	{
-		SettingsWidgetInternal->PlayUIClickSFX();
+		SettingsWidgetInternal->OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Press"));
 	}
 }
 
@@ -489,7 +489,7 @@ void USettingCustomWidget::NotifyCustomSettingChanged()
 	{
 		SettingsWidget->UpdateSettingsByTags(GetSettingPrimaryRow().SettingsToUpdate);
 		SettingsWidget->OnAnySettingSet(GetSettingPrimaryRow());
-		SettingsWidget->PlayUIClickSFX();
+		SettingsWidget->OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Press"));
 	}
 }
 

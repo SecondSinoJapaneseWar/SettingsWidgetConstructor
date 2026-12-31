@@ -85,9 +85,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "C++")
 	FORCEINLINE bool IsSettingsWidgetConstructed() const { return !SettingsTableRowsInternal.IsEmpty(); }
 
-	/** Is called to player sound effect on any setting click. */
-	UFUNCTION(BlueprintImplementableEvent, Category = "Settings Widget Constructor")
-	void PlayUIClickSFX();
+	/** The owning screen supplies the project's UI audio, shared by all generated controls. */
+	DECLARE_DELEGATE_TwoParams(FOnPlayUIClickSFX, const UObject*, FName);
+	FOnPlayUIClickSFX OnPlayUIClickSFX;
 
 	/** Returns the amount of settings rows. */
 	UFUNCTION(BlueprintPure, Category = "Settings Widget Constructor")
