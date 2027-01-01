@@ -55,6 +55,10 @@ struct SETTINGSWIDGETCONSTRUCTOR_API FSettingsPrimary
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (FunctionGetterTemplate))
 	FSettingFunctionPicker Getter = FSettingFunctionPicker::EmptySettingFunction;
 
+	/** Optional owner action for a group of settings outside GameUserSettings. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite)
+	FName RestoreDefaultsFunction;
+
 	/** The setting name. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (MultiLine = "true"))
 	FText Caption = TEXT_NONE;
@@ -87,6 +91,10 @@ struct SETTINGSWIDGETCONSTRUCTOR_API FSettingsPrimary
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (Categories = "Settings"))
 	FGameplayTagContainer SettingsToUpdate = FGameplayTagContainer::EmptyContainer;
 
+	/** Optional checkbox controlling whether this row can be edited. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (Categories = "Settings.Checkbox"))
+	FSettingTag EnabledBy = FSettingTag::EmptySettingTag;
+
 	/** If set, it will override own position to be shown after specified setting.
 	 * Is useful when should be shown after setting that is created in another Settings Data Table.
 	 * All the next settings after ShowNextToSettingOverride in the same table will be also shown next to it.
@@ -96,9 +104,6 @@ struct SETTINGSWIDGETCONSTRUCTOR_API FSettingsPrimary
 
 	/** Created widget of the chosen setting (button, checkbox, combobox, slider, text line, user input). */
 	TWeakObjectPtr<class USettingSubWidget> SettingSubWidget = nullptr;
-
-	/** Contains all cached functions of the Owner object. */
-	TArray<FName> OwnerFunctionList;
 
 	/** Returns true if is valid. */
 	FORCEINLINE bool IsValid() const { return Tag.IsValid(); }

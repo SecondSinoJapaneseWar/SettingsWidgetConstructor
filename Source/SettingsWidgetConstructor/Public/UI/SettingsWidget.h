@@ -300,10 +300,18 @@ protected:
 	UPROPERTY(Transient)
 	TObjectPtr<class UHorizontalBox> FooterButtonBoxInternal = nullptr;
 
-	/** Values captured when opening, used for real cancel semantics. */
+	/** Preserve exact config values and scalability independently of changing option indices. */
+	UPROPERTY(Transient)
+	TObjectPtr<class UGameUserSettings> OpenedGameSettings;
+
+	/** Rows owned by other objects use their own value serializers. */
 	TMap<FName, FString> OpenedSettingValuesInternal;
 
 	bool bHasPendingChangesInternal = false;
+	FText WindowTitle;
+	TWeakPtr<class FSlateUser> MenuUser;
+	TWeakPtr<SWidget> FocusBeforeOpen;
+	TWeakObjectPtr<class UGameViewportClient> GameplayViewport;
 	class UVerticalBox* SettingsPageNavigationInternal = nullptr;
 	class UWidgetSwitcher* SettingsPageSwitcherInternal = nullptr;
 	class UHorizontalBox* ActiveSettingsPageContentInternal = nullptr;
@@ -314,7 +322,6 @@ protected:
 	TMap<FName, int32> SettingsPageColumnCountsInternal;
 	FName ActiveSettingsPageIdInternal = NAME_None;
 	bool bHasCategoryPagesInternal = false;
-	bool bIsSynchronizingSettingsInternal = false;
 	bool bSuppressChangeNotificationsInternal = false;
 
 	/* ---------------------------------------------------
@@ -328,8 +335,12 @@ protected:
 	/** Called when the widget is removed from the viewport. */
 	virtual void NativeDestruct() override;
 
-	/** Escape cancels; Enter accepts when the menu itself owns keyboard focus. */
+	/** Ctrl+Tab cycles pages even when a setting has keyboard focus. */
+	virtual FReply NativeOnPreviewKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) override;
+
+	/** Escape cancels. Enter accepts when the menu itself owns keyboard focus. */
 	virtual FReply NativeOnKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) override;
+	virtual FReply NativeOnMouseButtonDown(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
 
 	/** Is called right after the game was started and windows size is set to construct settings. */
 	void OnViewportResizedWhenInit(class FViewport* Viewport, uint32 Index);
@@ -359,6 +370,7 @@ protected:
 	void RefreshPendingChanges();
 	void SetHasPendingChanges(bool bNewValue);
 	void HideSettings();
+	void ReleaseMenuFocus();
 
 	/** Automatically sets the height for all scrollboxes in the Settings. */
 	UFUNCTION(BlueprintCallable, Category = "Settings Widget Constructor", meta = (BlueprintProtected))

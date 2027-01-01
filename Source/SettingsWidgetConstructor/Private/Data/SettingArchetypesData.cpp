@@ -5,6 +5,7 @@
 #include "Data/SettingsDataAsset.h"
 #include "Data/SettingTag.h"
 #include "UI/SettingCombobox.h"
+#include "Components/ComboBoxString.h"
 #include "UI/SettingSubWidget.h"
 #include "UI/SettingsWidget.h"
 //---
@@ -56,6 +57,12 @@ void FSettingsCheckbox::SetSettingValue(USettingsWidget& SettingsWidget, const F
 	SettingsWidget.SetSettingCheckbox(Tag, NewValue);
 }
 
+void FSettingsCheckbox::RefreshWidget(USettingSubWidget& Widget)
+{
+	bIsSet = OnGetterBool.Execute();
+	CastChecked<USettingCheckbox>(&Widget)->SetCheckboxValue(bIsSet);
+}
+
 // Calls the Bind function of the Settings Widget of this setting type
 void FSettingsCheckbox::BindSetting(USettingsWidget& SettingsWidget, const FSettingsPrimary& PrimaryData)
 {
@@ -90,6 +97,19 @@ void FSettingsCombobox::SetSettingValue(USettingsWidget& SettingsWidget, const F
 	}
 }
 
+void FSettingsCombobox::RefreshWidget(USettingSubWidget& Widget)
+{
+	auto& Combo = *CastChecked<USettingCombobox>(&Widget);
+	if (OnGetMembers.IsBound())
+	{
+		OnGetMembers.Execute(Members);
+		Combo.SetComboboxMembers(Members);
+	}
+	ChosenMemberIndex = OnGetterInt.Execute();
+	Combo.SetComboboxIndex(ChosenMemberIndex);
+	Combo.GetComboboxWidget()->SetIsEnabled(Members.Num() > 1);
+}
+
 // Calls the Bind function of the Settings Widget of this setting type
 void FSettingsCombobox::BindSetting(USettingsWidget& SettingsWidget, const FSettingsPrimary& PrimaryData)
 {
@@ -118,6 +138,12 @@ void FSettingsSlider::SetSettingValue(USettingsWidget& SettingsWidget, const FSe
 {
 	const double NewValue = FCString::Atod(*Value);
 	SettingsWidget.SetSettingSlider(Tag, NewValue);
+}
+
+void FSettingsSlider::RefreshWidget(USettingSubWidget& Widget)
+{
+	ChosenValue = OnGetterFloat.Execute();
+	CastChecked<USettingSlider>(&Widget)->SetSliderValue(ChosenValue);
 }
 
 // Calls the Bind function of the Settings Widget of this setting type
@@ -151,6 +177,13 @@ void FSettingsTextLine::SetSettingValue(USettingsWidget& SettingsWidget, const F
 	SettingsWidget.SetSettingTextLine(Tag, NewValue);
 }
 
+void FSettingsTextLine::RefreshWidget(USettingSubWidget& Widget)
+{
+	FText Caption;
+	OnGetterText.Execute(Caption);
+	Widget.SetCaptionText(Caption);
+}
+
 // Calls the Bind function of the Settings Widget of this setting type
 void FSettingsTextLine::BindSetting(USettingsWidget& SettingsWidget, const FSettingsPrimary& PrimaryData)
 {
@@ -179,6 +212,12 @@ void FSettingsUserInput::SetSettingValue(USettingsWidget& SettingsWidget, const 
 {
 	const FName NewValue = *Value;
 	SettingsWidget.SetSettingUserInput(Tag, NewValue);
+}
+
+void FSettingsUserInput::RefreshWidget(USettingSubWidget& Widget)
+{
+	UserInput = OnGetterName.Execute();
+	CastChecked<USettingUserInput>(&Widget)->SetUserInputValue(UserInput);
 }
 
 // Calls the Bind function of the Settings Widget of this setting type
@@ -217,6 +256,11 @@ void FSettingsCustomWidget::SetSettingValue(USettingsWidget& SettingsWidget, con
 	{
 		CustomWidget->SetCustomSettingValue(Value);
 	}
+}
+
+void FSettingsCustomWidget::RefreshWidget(USettingSubWidget& Widget)
+{
+	CastChecked<USettingCustomWidget>(&Widget)->RefreshDisplay();
 }
 
 // Calls the Bind function of the Settings Widget of this setting type

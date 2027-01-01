@@ -85,7 +85,7 @@ uint32 GetTypeHash(const FSettingsPrimary& Other)
 	const uint32 SortPriorityHash = GetTypeHash(Other.SortPriority);
 	const uint32 StartOnNextColumnHash = GetTypeHash(Other.bStartOnNextColumn);
 	const uint32 ApplyImmediatelyHash = GetTypeHash(Other.bApplyImmediately);
-	const uint32 SettingsToUpdateHash = GetTypeHash(Other.SettingsToUpdate.ToStringSimple());
+	const uint32 SettingsToUpdateHash = HashCombine(GetTypeHash(Other.SettingsToUpdate.ToStringSimple()), GetTypeHash(Other.EnabledBy));
 	return HashCombine(
 		HashCombine(
 			HashCombine(

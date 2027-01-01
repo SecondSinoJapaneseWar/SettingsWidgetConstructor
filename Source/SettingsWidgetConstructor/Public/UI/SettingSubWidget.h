@@ -463,6 +463,7 @@ public:
 	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "SettingSubWidget", meta = (AutoCreateRefTerm = "InValue"))
 	void SetCustomSettingValue(const FString& InValue);
 	virtual void SetCustomSettingValue_Implementation(const FString& InValue);
+	virtual void RefreshDisplay() {}
 
 	/** Notifies the owning settings menu after this custom control changes its value. */
 	UFUNCTION(BlueprintCallable, Category = "SettingSubWidget")

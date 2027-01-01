@@ -20,11 +20,13 @@
 #include "DataRegistryTypes.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/Texture.h"
+#include "Engine/World.h"
+#include "Framework/Application/SlateUser.h"
 #include "GameFramework/GameUserSettings.h"
-#include "GameplayTagsManager.h"
+#include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
-#include "../../public/ui/settingswidget.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/VerticalBox.h"
 #include "Components/WidgetSwitcher.h"
@@ -107,11 +109,8 @@ void USettingsWidget::SaveSettings()
 	ApplySettings();
 
 	UGameUserSettings* GameUserSettings = USettingsUtilsLibrary::GetGameUserSettings();
-	if (GameUserSettings)
-	{
-		GameUserSettings->ConfirmVideoMode();
-		GameUserSettings->SaveSettings();
-	}
+	GameUserSettings->ConfirmVideoMode();
+	GameUserSettings->SaveSettings();
 
 	TSet<UObject*> SavedOwners;
 	for (const TTuple<FName, FSettingsPicker>& RowIt : SettingsTableRowsInternal)
@@ -136,10 +135,6 @@ void USettingsWidget::SaveSettings()
 void USettingsWidget::ApplySettings()
 {
 	UGameUserSettings* GameUserSettings = USettingsUtilsLibrary::GetGameUserSettings();
-	if (!GameUserSettings)
-	{
-		return;
-	}
 
 	constexpr bool bCheckForCommandLineOverrides = false;
 	GameUserSettings->ApplyResolutionSettings(bCheckForCommandLineOverrides);
@@ -150,46 +145,10 @@ void USettingsWidget::ApplySettings()
 // Update settings on UI
 void USettingsWidget::UpdateSettingsByTags(const FGameplayTagContainer& SettingsToUpdate, bool bLoadFromConfig /* = false*/)
 {
-	if (SettingsToUpdate.IsEmpty()
-	    || !SettingsToUpdate.IsValidIndex(0))
+	if (SettingsToUpdate.IsEmpty())
 	{
 		return;
 	}
-
-	// A data table can outlive a renamed/removed gameplay tag. Never let one
-	// stale row prevent every other setting from loading or updating.
-	FGameplayTagContainer RegisteredSettingsToUpdate;
-	for (const FGameplayTag& RequestedTag : SettingsToUpdate)
-	{
-		if (!RequestedTag.IsValid())
-		{
-			continue;
-		}
-
-		const FGameplayTag RegisteredTag =
-			UGameplayTagsManager::Get().RequestGameplayTag(RequestedTag.GetTagName(), false);
-		if (RegisteredTag.IsValid())
-		{
-			RegisteredSettingsToUpdate.AddTagFast(RegisteredTag);
-		}
-	}
-	if (RegisteredSettingsToUpdate.IsEmpty())
-	{
-		return;
-	}
-
-	const auto IsRequestedSetting = [&RegisteredSettingsToUpdate](const FSettingTag& SettingTag)
-	{
-		if (!SettingTag.IsValid())
-		{
-			return false;
-		}
-
-		const FGameplayTag RegisteredTag =
-			UGameplayTagsManager::Get().RequestGameplayTag(SettingTag.GetTagName(), false);
-		return RegisteredTag.IsValid()
-			&& RegisteredTag.MatchesAny(RegisteredSettingsToUpdate);
-	};
 
 	if (SettingsTableRowsInternal.IsEmpty())
 	{
@@ -202,7 +161,7 @@ void USettingsWidget::UpdateSettingsByTags(const FGameplayTagContainer& Settings
 		for (const TTuple<FName, FSettingsPicker>& RowIt : SettingsTableRowsInternal)
 		{
 			const FSettingsPicker& Setting = RowIt.Value;
-			if (!IsRequestedSetting(Setting.PrimaryData.Tag))
+			if (!Setting.PrimaryData.Tag.MatchesAny(SettingsToUpdate))
 			{
 				continue;
 			}
@@ -225,49 +184,21 @@ void USettingsWidget::UpdateSettingsByTags(const FGameplayTagContainer& Settings
 		}
 	}
 
-	TGuardValue<bool> SynchronizingGuard(bIsSynchronizingSettingsInternal, true);
-	for (const FName& OrderedTag : OrderedSettingTagsInternal)
+	for (const FName& Tag : OrderedSettingTagsInternal)
 	{
-		FSettingsPicker* SettingPtr = SettingsTableRowsInternal.Find(OrderedTag);
-		if (!SettingPtr)
+		const FSettingsPicker& Row = SettingsTableRowsInternal.FindChecked(Tag);
+		const FSettingsPrimary& Primary = Row.PrimaryData;
+		if (!Primary.Tag.MatchesAny(SettingsToUpdate) || !Primary.OwnerFunc.IsBound()
+			|| DeferredBindingsInternal.HasTagExact(Primary.Tag))
 		{
 			continue;
 		}
-
-		FSettingsPicker& Setting = *SettingPtr;
-		const FSettingTag& SettingTag = Setting.PrimaryData.Tag;
-		if (!IsRequestedSetting(SettingTag))
+		USettingSubWidget& Widget = *Primary.SettingSubWidget.Get();
+		if (Primary.EnabledBy.IsValid())
 		{
-			continue;
+			Widget.SetIsEnabled(GetCheckboxValue(Primary.EnabledBy));
 		}
-
-		FSettingsDataBase* ChosenData = Setting.GetChosenSettingsData();
-		if (!ChosenData
-		    || !ChosenData->CanUpdateSetting())
-		{
-			continue;
-		}
-
-		UObject* Owner = Setting.PrimaryData.GetSettingOwner(this);
-		if (!Owner)
-		{
-			continue;
-		}
-
-		if (Setting.SettingsType == GET_MEMBER_NAME_CHECKED(FSettingsPicker, Combobox))
-		{
-			TArray<FText> Members = Setting.Combobox.Members;
-			Setting.Combobox.OnGetMembers.ExecuteIfBound(Members);
-			Setting.Combobox.Members = Members;
-			if (USettingCombobox* ComboboxWidget = GetSettingSubWidget<USettingCombobox>(SettingTag))
-			{
-				ComboboxWidget->SetComboboxMembers(Members);
-			}
-		}
-
-		FString Result;
-		ChosenData->GetSettingValue(*this, SettingTag, /*Out*/ Result);
-		ChosenData->SetSettingValue(*this, SettingTag, Result);
+		Row.GetChosenSettingsData()->RefreshWidget(Widget);
 	}
 }
 
@@ -327,264 +258,79 @@ void USettingsWidget::SetSettingValue(FName TagName, const FString& Value)
 	}
 }
 
-// Press button
+// A UI edit writes the bound setting once. Refreshes only read the owner.
 void USettingsWidget::SetSettingButtonPressed(const FSettingTag& ButtonTag)
 {
-	if (!ButtonTag.IsValid())
-	{
-		return;
-	}
-
-	const FSettingsPicker* SettingsRowPtr = SettingsTableRowsInternal.Find(ButtonTag.GetTagName());
-	if (!SettingsRowPtr)
-	{
-		return;
-	}
-
-	SettingsRowPtr->Button.OnButtonPressed.ExecuteIfBound();
-
-	UpdateSettingsByTags(SettingsRowPtr->PrimaryData.SettingsToUpdate);
-
+	const FSettingsPicker& Row = SettingsTableRowsInternal.FindChecked(ButtonTag.GetTagName());
+	Row.Button.OnButtonPressed.Execute();
+	UpdateSettingsByTags(Row.PrimaryData.SettingsToUpdate);
 	if (IsVisible()) OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Press"));
 }
 
-// Toggle checkbox
 void USettingsWidget::SetSettingCheckbox(const FSettingTag& CheckboxTag, bool InValue)
 {
-	if (!CheckboxTag.IsValid())
-	{
-		return;
-	}
-
-	FSettingsPicker* FoundRow = SettingsTableRowsInternal.Find(CheckboxTag.GetTagName());
-	if (!FoundRow)
-	{
-		return;
-	}
-
-	const bool bChanged = FoundRow->Checkbox.bIsSet != InValue;
-	FoundRow->Checkbox.bIsSet = InValue;
-	if (bChanged && !bIsSynchronizingSettingsInternal)
-	{
-		FoundRow->Checkbox.OnSetterBool.ExecuteIfBound(InValue);
-	}
-
-	if (USettingCheckbox* SettingCheckbox = GetSettingSubWidget<USettingCheckbox>(CheckboxTag))
-	{
-		SettingCheckbox->SetCheckboxValue(InValue);
-	}
-
-	if (bChanged && !bIsSynchronizingSettingsInternal && !bSuppressChangeNotificationsInternal)
-	{
-		UpdateSettingsByTags(FoundRow->PrimaryData.SettingsToUpdate);
-		OnAnySettingSet(FoundRow->PrimaryData);
-		OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Press"));
-	}
+	FSettingsPicker& Row = SettingsTableRowsInternal.FindChecked(CheckboxTag.GetTagName());
+	Row.Checkbox.OnSetterBool.Execute(InValue);
+	Row.Checkbox.bIsSet = InValue;
+	CastChecked<USettingCheckbox>(Row.PrimaryData.SettingSubWidget.Get())->SetCheckboxValue(InValue);
+	OnAnySettingSet(Row.PrimaryData);
+	OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Press"));
 }
 
-// Set chosen member index for a combobox
 void USettingsWidget::SetSettingComboboxIndex(const FSettingTag& ComboboxTag, int32 InValue)
 {
-	if (InValue == INDEX_NONE)
-	{
-		return;
-	}
-
-	if (!ComboboxTag.IsValid())
-	{
-		return;
-	}
-
-	FSettingsPicker* FoundRow = SettingsTableRowsInternal.Find(ComboboxTag.GetTagName());
-	if (!FoundRow)
-	{
-		return;
-	}
-
-	if (!FoundRow->Combobox.Members.IsEmpty())
-	{
-		InValue = FMath::Clamp(InValue, 0, FoundRow->Combobox.Members.Num() - 1);
-	}
-
-	const bool bChanged = FoundRow->Combobox.ChosenMemberIndex != InValue;
-	FoundRow->Combobox.ChosenMemberIndex = InValue;
-	if (bChanged && !bIsSynchronizingSettingsInternal)
-	{
-		FoundRow->Combobox.OnSetterInt.ExecuteIfBound(InValue);
-	}
-
-	if (USettingCombobox* SettingCombobox = GetSettingSubWidget<USettingCombobox>(ComboboxTag))
-	{
-		SettingCombobox->SetComboboxIndex(InValue);
-	}
-
-	if (bChanged && !bIsSynchronizingSettingsInternal && !bSuppressChangeNotificationsInternal)
-	{
-		UpdateSettingsByTags(FoundRow->PrimaryData.SettingsToUpdate);
-		OnAnySettingSet(FoundRow->PrimaryData);
-	}
+	FSettingsPicker& Row = SettingsTableRowsInternal.FindChecked(ComboboxTag.GetTagName());
+	Row.Combobox.OnSetterInt.Execute(InValue);
+	// A derived choice such as "custom" reflects the actual quality levels.
+	Row.Combobox.ChosenMemberIndex = Row.Combobox.OnGetterInt.Execute();
+	CastChecked<USettingCombobox>(Row.PrimaryData.SettingSubWidget.Get())->SetComboboxIndex(Row.Combobox.ChosenMemberIndex);
+	OnAnySettingSet(Row.PrimaryData);
 }
 
-// Set current value for a slider
 void USettingsWidget::SetSettingSlider(const FSettingTag& SliderTag, double InValue)
 {
-	static constexpr double MinValue = 0.0;
-	static constexpr double MaxValue = 1.0;
-	const double NewValue = FMath::Clamp(InValue, MinValue, MaxValue);
-	if (!SliderTag.IsValid())
-	{
-		return;
-	}
-
-	FSettingsPicker* FoundRow = SettingsTableRowsInternal.Find(SliderTag.GetTagName());
-	if (!FoundRow)
-	{
-		return;
-	}
-
-	const bool bChanged = !FMath::IsNearlyEqual(FoundRow->Slider.ChosenValue, NewValue);
-	FoundRow->Slider.ChosenValue = NewValue;
-	if (bChanged && !bIsSynchronizingSettingsInternal)
-	{
-		FoundRow->Slider.OnSetterFloat.ExecuteIfBound(NewValue);
-	}
-
-	if (USettingSlider* SettingSlider = GetSettingSubWidget<USettingSlider>(SliderTag))
-	{
-		SettingSlider->SetSliderValue(NewValue);
-	}
-
-	if (bChanged && !bIsSynchronizingSettingsInternal && !bSuppressChangeNotificationsInternal)
-	{
-		UpdateSettingsByTags(FoundRow->PrimaryData.SettingsToUpdate);
-		OnAnySettingSet(FoundRow->PrimaryData);
-	}
+	FSettingsPicker& Row = SettingsTableRowsInternal.FindChecked(SliderTag.GetTagName());
+	Row.Slider.OnSetterFloat.Execute(InValue);
+	Row.Slider.ChosenValue = InValue;
+	CastChecked<USettingSlider>(Row.PrimaryData.SettingSubWidget.Get())->SetSliderValue(InValue);
+	OnAnySettingSet(Row.PrimaryData);
 }
 
-// Set new text
 void USettingsWidget::SetSettingTextLine(const FSettingTag& TextLineTag, const FText& InValue)
 {
-	if (!TextLineTag.IsValid())
-	{
-		return;
-	}
-
-	FSettingsPicker* SettingsRowPtr = SettingsTableRowsInternal.Find(TextLineTag.GetTagName());
-	if (!SettingsRowPtr)
-	{
-		return;
-	}
-
-	FSettingsPrimary& PrimaryRef = SettingsRowPtr->PrimaryData;
-	FText& CaptionRef = PrimaryRef.Caption;
-	if (CaptionRef.EqualTo(InValue))
-	{
-		return;
-	}
-
-	CaptionRef = InValue;
-	if (!bIsSynchronizingSettingsInternal)
-	{
-		SettingsRowPtr->TextLine.OnSetterText.ExecuteIfBound(InValue);
-	}
-
-	if (USettingTextLine* SettingTextLine = Cast<USettingTextLine>(PrimaryRef.SettingSubWidget))
-	{
-		SettingTextLine->SetCaptionText(InValue);
-	}
-
-	if (!bIsSynchronizingSettingsInternal && !bSuppressChangeNotificationsInternal)
-	{
-		UpdateSettingsByTags(PrimaryRef.SettingsToUpdate);
-		OnAnySettingSet(PrimaryRef);
-	}
+	FSettingsPicker& Row = SettingsTableRowsInternal.FindChecked(TextLineTag.GetTagName());
+	Row.PrimaryData.Caption = InValue;
+	Row.TextLine.OnSetterText.ExecuteIfBound(InValue);
+	Row.PrimaryData.SettingSubWidget->SetCaptionText(InValue);
+	OnAnySettingSet(Row.PrimaryData);
 }
 
-// Set new text for an input box
 void USettingsWidget::SetSettingUserInput(const FSettingTag& UserInputTag, FName InValue)
 {
-	if (!UserInputTag.IsValid())
+	FSettingsPicker& Row = SettingsTableRowsInternal.FindChecked(UserInputTag.GetTagName());
+	if (Row.UserInput.UserInput != InValue)
 	{
-		return;
-	}
-
-	FSettingsPicker* SettingsRowPtr = SettingsTableRowsInternal.Find(UserInputTag.GetTagName());
-	if (!SettingsRowPtr)
-	{
-		return;
-	}
-
-	FSettingsUserInput& UserInputRef = SettingsRowPtr->UserInput;
-	if (UserInputRef.UserInput.IsEqual(InValue)
-	    || InValue.IsNone())
-	{
-		// Is not needed to update
-		return;
-	}
-
-	if (UserInputRef.MaxCharactersNumber > 0)
-	{
-		// Limit the length of the string
-		const FString NewValueStr = InValue.ToString().Left(UserInputRef.MaxCharactersNumber);
-		InValue = *NewValueStr;
-	}
-
-	UserInputRef.UserInput = InValue;
-	if (!bIsSynchronizingSettingsInternal)
-	{
-		UserInputRef.OnSetterName.ExecuteIfBound(InValue);
-	}
-
-	if (USettingUserInput* SettingUserInput = GetSettingSubWidget<USettingUserInput>(UserInputTag))
-	{
-		SettingUserInput->SetUserInputValue(InValue);
-	}
-
-	if (!bIsSynchronizingSettingsInternal && !bSuppressChangeNotificationsInternal)
-	{
-		UpdateSettingsByTags(SettingsRowPtr->PrimaryData.SettingsToUpdate);
-		OnAnySettingSet(SettingsRowPtr->PrimaryData);
+		Row.UserInput.UserInput = InValue;
+		Row.UserInput.OnSetterName.Execute(InValue);
+		CastChecked<USettingUserInput>(Row.PrimaryData.SettingSubWidget.Get())->SetUserInputValue(InValue);
+		OnAnySettingSet(Row.PrimaryData);
 		OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Press"));
 	}
 }
 
-// Set new custom widget for setting by specified tag
 void USettingsWidget::SetSettingCustomWidget(const FSettingTag& CustomWidgetTag, USettingCustomWidget* InCustomWidget)
 {
-	if (!CustomWidgetTag.IsValid())
-	{
-		return;
-	}
-
-	FSettingsPicker* SettingsRowPtr = SettingsTableRowsInternal.Find(CustomWidgetTag.GetTagName());
-	if (!SettingsRowPtr)
-	{
-		return;
-	}
-
-	TWeakObjectPtr<USettingSubWidget>& CustomWidgetRef = SettingsRowPtr->PrimaryData.SettingSubWidget;
-	if (CustomWidgetRef == InCustomWidget)
-	{
-		return;
-	}
-
-	CustomWidgetRef.Reset();
-	CustomWidgetRef = InCustomWidget;
-	if (!bIsSynchronizingSettingsInternal)
-	{
-		SettingsRowPtr->CustomWidget.OnSetterWidget.ExecuteIfBound(InCustomWidget);
-	}
-
-	if (!bIsSynchronizingSettingsInternal && !bSuppressChangeNotificationsInternal)
-	{
-		UpdateSettingsByTags(SettingsRowPtr->PrimaryData.SettingsToUpdate);
-		OnAnySettingSet(SettingsRowPtr->PrimaryData);
-	}
+	FSettingsPicker& Row = SettingsTableRowsInternal.FindChecked(CustomWidgetTag.GetTagName());
+	Row.PrimaryData.SettingSubWidget = InCustomWidget;
+	Row.CustomWidget.OnSetterWidget.ExecuteIfBound(InCustomWidget);
+	OnAnySettingSet(Row.PrimaryData);
 }
 
 // Is called after any setting is changed
 void USettingsWidget::OnAnySettingSet_Implementation(const FSettingsPrimary& SettingPrimaryRow)
 {
+	if (bSuppressChangeNotificationsInternal) return;
+	UpdateSettingsByTags(SettingPrimaryRow.SettingsToUpdate);
 	RefreshPendingChanges();
 
 	if (SettingPrimaryRow.bApplyImmediately)
@@ -597,85 +343,45 @@ void USettingsWidget::OnAnySettingSet_Implementation(const FSettingsPrimary& Set
  *		Getters by setting types
  * --------------------------------------------------- */
 
-/** Retrieve a specific setting row using a given tag.
- * @param Tag The tag used to find the setting row.
- * @param DataMember The member that holds the desired value. */
-#define GET_SETTING_ROW(Tag, DataMember)                  \
-	const FSettingsPicker& FoundRow = GetSettingRow(Tag); \
-	if (!FoundRow.IsValid())                              \
-	{                                                     \
-		return;                                           \
-	}                                                     \
-	const auto& Data = FoundRow.DataMember;
-
-/** Executes the common pattern of getting a value from a data structure.
- * @param Tag The tag used to find the setting row.
- * @param DataMember The member that holds the desired value.
- * @param ValueType The type of value to retrieve.
- * @param ValueExpression The expression to retrieve the value.
- * @param GetterExpression The expression to retrieve the getter delegate.
- * @param DefaultValue The default value to return if no value is found. */
-#define GET_SETTING_VALUE(Tag, DataMember, ValueType, ValueExpression, GetterExpression, DefaultValue) \
-	{                                                                                                  \
-		const FSettingsPicker& FoundRow = GetSettingRow(Tag);                                          \
-		ValueType Value = DefaultValue;                                                                \
-		if (FoundRow.IsValid())                                                                        \
-		{                                                                                              \
-			const auto& Data = FoundRow.DataMember;                                                    \
-			Value = ValueExpression;                                                                   \
-			const auto& Getter = GetterExpression;                                                     \
-			if (Getter.IsBound())                                                                      \
-			{                                                                                          \
-				Value = Getter.Execute();                                                              \
-			}                                                                                          \
-		}                                                                                              \
-		return Value;                                                                                  \
-	}
-
-// Returns is a checkbox toggled
 bool USettingsWidget::GetCheckboxValue(const FSettingTag& CheckboxTag) const
 {
-	GET_SETTING_VALUE(CheckboxTag, Checkbox, bool, Data.bIsSet, Data.OnGetterBool, false);
+	return SettingsTableRowsInternal.FindChecked(CheckboxTag.GetTagName()).Checkbox.OnGetterBool.Execute();
 }
 
-// Returns chosen member index of a combobox
 int32 USettingsWidget::GetComboboxIndex(const FSettingTag& ComboboxTag) const
 {
-	GET_SETTING_VALUE(ComboboxTag, Combobox, int32, Data.ChosenMemberIndex, Data.OnGetterInt, 0);
+	return SettingsTableRowsInternal.FindChecked(ComboboxTag.GetTagName()).Combobox.OnGetterInt.Execute();
 }
 
-// Get all members of a combobox
 void USettingsWidget::GetComboboxMembers(const FSettingTag& ComboboxTag, TArray<FText>& OutMembers) const
 {
-	GET_SETTING_ROW(ComboboxTag, Combobox)
-	OutMembers = Data.Members;
-	Data.OnGetMembers.ExecuteIfBound(OutMembers);
+	const auto& Combo = SettingsTableRowsInternal.FindChecked(ComboboxTag.GetTagName()).Combobox;
+	OutMembers = Combo.Members;
+	Combo.OnGetMembers.ExecuteIfBound(OutMembers);
 }
 
-// Get current value of a slider [0...1]
 double USettingsWidget::GetSliderValue(const FSettingTag& SliderTag) const
 {
-	GET_SETTING_VALUE(SliderTag, Slider, double, Data.ChosenValue, Data.OnGetterFloat, 0.f);
+	return SettingsTableRowsInternal.FindChecked(SliderTag.GetTagName()).Slider.OnGetterFloat.Execute();
 }
 
-// Get current text of a simple text widget
 void USettingsWidget::GetTextLineValue(const FSettingTag& TextLineTag, FText& OutText) const
 {
-	GET_SETTING_ROW(TextLineTag, PrimaryData)
-	OutText = Data.Caption;
-	FoundRow.TextLine.OnGetterText.ExecuteIfBound(OutText);
+	const auto& Row = SettingsTableRowsInternal.FindChecked(TextLineTag.GetTagName());
+	OutText = Row.PrimaryData.Caption;
+	Row.TextLine.OnGetterText.ExecuteIfBound(OutText);
 }
 
-// Get current input name of the text input
 FName USettingsWidget::GetUserInputValue(const FSettingTag& UserInputTag) const
 {
-	GET_SETTING_VALUE(UserInputTag, UserInput, FName, Data.UserInput, Data.OnGetterName, NAME_None);
+	return SettingsTableRowsInternal.FindChecked(UserInputTag.GetTagName()).UserInput.OnGetterName.Execute();
 }
 
-// Get custom widget of the setting by specified tag
 USettingCustomWidget* USettingsWidget::GetCustomWidget(const FSettingTag& CustomWidgetTag) const
 {
-	GET_SETTING_VALUE(CustomWidgetTag, CustomWidget, USettingCustomWidget*, Cast<USettingCustomWidget>(FoundRow.PrimaryData.SettingSubWidget.Get()), Data.OnGetterWidget, nullptr);
+	const auto& Row = SettingsTableRowsInternal.FindChecked(CustomWidgetTag.GetTagName());
+	return Row.CustomWidget.OnGetterWidget.IsBound() ? Row.CustomWidget.OnGetterWidget.Execute()
+		: CastChecked<USettingCustomWidget>(Row.PrimaryData.SettingSubWidget.Get());
 }
 
 // Get setting widget object by specified tag
@@ -830,9 +536,24 @@ void USettingsWidget::NativeConstruct()
 // Called when the widget is removed from the viewport
 void USettingsWidget::NativeDestruct()
 {
+	ReleaseMenuFocus();
 	Super::NativeDestruct();
 
 	RemoveAllSettings();
+}
+
+FReply USettingsWidget::NativeOnPreviewKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent)
+{
+	if (bHasCategoryPagesInternal && InKeyEvent.IsControlDown() && InKeyEvent.GetKey() == EKeys::Tab)
+	{
+		const int32 PageCount = SettingsPageSwitcherInternal->GetChildrenCount();
+		const int32 Direction = InKeyEvent.IsShiftDown() ? -1 : 1;
+		const int32 Index = (SettingsPageSwitcherInternal->GetActiveWidgetIndex() + Direction + PageCount) % PageCount;
+		SetActiveSettingsPage(Index);
+		OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Press"));
+		return FReply::Handled().SetUserFocus(SettingsPageNavigationInternal->GetChildAt(Index)->TakeWidget());
+	}
+	return Super::NativeOnPreviewKeyDown(InGeometry, InKeyEvent);
 }
 
 FReply USettingsWidget::NativeOnKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent)
@@ -843,13 +564,19 @@ FReply USettingsWidget::NativeOnKeyDown(const FGeometry& InGeometry, const FKeyE
 		return FReply::Handled();
 	}
 
-	if (InKeyEvent.GetKey() == EKeys::Enter)
+	if (InKeyEvent.GetKey() == EKeys::Enter && HasUserFocus(GetOwningPlayer()))
 	{
 		AcceptSettings();
 		return FReply::Handled();
 	}
 
 	return Super::NativeOnKeyDown(InGeometry, InKeyEvent);
+}
+
+FReply USettingsWidget::NativeOnMouseButtonDown(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)
+{
+	// A click in the menu background keeps the keyboard in this window.
+	return FReply::Handled().SetUserFocus(TakeWidget(), EFocusCause::Mouse);
 }
 
 // Is called right after the game was started and windows size is set to construct settings
@@ -878,8 +605,8 @@ void USettingsWidget::ConstructSettings()
 	// BP implementation to cache some data before creating subwidgets
 	OnConstructSettings();
 	EnsureFooterButtonBox();
-		UHorizontalBox* RootContentHorizontalBox = ContentHorizontalBox;
-		BuildSettingsPageLayout();
+	UHorizontalBox* RootContentHorizontalBox = ContentHorizontalBox;
+	BuildSettingsPageLayout();
 
 	FGameplayTagContainer AddedSettings;
 	for (const FName& OrderedTag : OrderedSettingTagsInternal)
@@ -897,11 +624,8 @@ void USettingsWidget::ConstructSettings()
 	ContentHorizontalBox = RootContentHorizontalBox;
 	ActiveSettingsPageContentInternal = nullptr;
 
-	UpdateSettingsByTags(AddedSettings, /*bLoadFromConfig*/ true);
-
+	UpdateSettingsByTags(AddedSettings);
 	UpdateScrollBoxesHeight();
-
-	ApplySettings();
 	CaptureCurrentSettingValues();
 }
 
@@ -949,6 +673,7 @@ void USettingsWidget::RemoveAllSettings()
 	SettingsTableRowsInternal.Empty();
 	OrderedSettingTagsInternal.Empty();
 	OpenedSettingValuesInternal.Empty();
+	OpenedGameSettings = nullptr;
 	bHasPendingChangesInternal = false;
 
 	for (USettingColumn* ColumnIt : ColumnsInternal)
@@ -986,7 +711,6 @@ void USettingsWidget::RemoveAllSettings()
 // Is called when In-Game menu became opened or closed
 void USettingsWidget::OnToggleSettings(bool bIsVisible)
 {
-	OnPlayUIClickSFX.ExecuteIfBound(this, bIsVisible ? TEXT("Press") : TEXT("Back"));
 
 	if (OnToggledSettings.IsBound())
 	{
@@ -1016,45 +740,60 @@ void USettingsWidget::EnsureFooterButtonBox()
 	}
 }
 
+namespace
+{
+	// Copy the settings themselves. A resolution index has a different meaning after a mode change.
+	void CopyUserSettings(UGameUserSettings& To, const UGameUserSettings& From)
+	{
+		for (TFieldIterator<FProperty> Property(From.GetClass()); Property; ++Property)
+		{
+			if (Property->HasAnyPropertyFlags(CPF_Config))
+			{
+				Property->CopyCompleteValue_InContainer(&To, &From);
+			}
+		}
+		To.ScalabilityQuality = From.ScalabilityQuality;
+	}
+}
+
 void USettingsWidget::CaptureCurrentSettingValues()
 {
-	OpenedSettingValuesInternal.Empty();
-	for (const FName& OrderedTag : OrderedSettingTagsInternal)
+	UGameUserSettings* Settings = USettingsUtilsLibrary::GetGameUserSettings();
+	if (!OpenedGameSettings)
 	{
-		const FSettingsPicker* Setting = SettingsTableRowsInternal.Find(OrderedTag);
-		const FSettingsDataBase* ChosenData = Setting ? Setting->GetChosenSettingsData() : nullptr;
-		if (!Setting || !ChosenData || !ChosenData->CanUpdateSetting())
+		OpenedGameSettings = NewObject<UGameUserSettings>(this, Settings->GetClass(), NAME_None, RF_Transient);
+	}
+	CopyUserSettings(*OpenedGameSettings, *Settings);
+	OpenedSettingValuesInternal.Reset();
+	for (const FName& Tag : OrderedSettingTagsInternal)
+	{
+		const FSettingsPicker& Row = SettingsTableRowsInternal.FindChecked(Tag);
+		const UObject* Owner = Row.PrimaryData.GetSettingOwner(this);
+		const FSettingsDataBase* Data = Row.GetChosenSettingsData();
+		if (Owner && Owner != Settings && Data->CanUpdateSetting())
 		{
-			continue;
+			Data->GetSettingValue(*this, Row.PrimaryData.Tag, OpenedSettingValuesInternal.Add(Tag));
 		}
-
-		FString Value;
-		ChosenData->GetSettingValue(*this, Setting->PrimaryData.Tag, Value);
-		OpenedSettingValuesInternal.Add(OrderedTag, MoveTemp(Value));
 	}
 }
 
 void USettingsWidget::RefreshPendingChanges()
 {
-	bool bIsDirty = false;
-	for (const TTuple<FName, FString>& OpenedValue : OpenedSettingValuesInternal)
+	const UGameUserSettings* Settings = USettingsUtilsLibrary::GetGameUserSettings();
+	bool bChanged = Settings->ScalabilityQuality != OpenedGameSettings->ScalabilityQuality;
+	for (TFieldIterator<FProperty> Property(Settings->GetClass()); Property && !bChanged; ++Property)
 	{
-		const FSettingsPicker* Setting = SettingsTableRowsInternal.Find(OpenedValue.Key);
-		const FSettingsDataBase* ChosenData = Setting ? Setting->GetChosenSettingsData() : nullptr;
-		if (!Setting || !ChosenData || !ChosenData->CanUpdateSetting())
-		{
-			continue;
-		}
-
-		FString CurrentValue;
-		ChosenData->GetSettingValue(*this, Setting->PrimaryData.Tag, CurrentValue);
-		if (CurrentValue != OpenedValue.Value)
-		{
-			bIsDirty = true;
-			break;
-		}
+		bChanged = Property->HasAnyPropertyFlags(CPF_Config)
+			&& !Property->Identical_InContainer(Settings, OpenedGameSettings.Get());
 	}
-	SetHasPendingChanges(bIsDirty);
+	for (const auto& Pair : OpenedSettingValuesInternal)
+	{
+		const FSettingsPicker& Row = SettingsTableRowsInternal.FindChecked(Pair.Key);
+		FString CurrentValue;
+		Row.GetChosenSettingsData()->GetSettingValue(*this, Row.PrimaryData.Tag, CurrentValue);
+		bChanged |= CurrentValue != Pair.Value;
+	}
+	SetHasPendingChanges(bChanged);
 }
 
 void USettingsWidget::SetHasPendingChanges(bool bNewValue)
@@ -1065,61 +804,52 @@ void USettingsWidget::SetHasPendingChanges(bool bNewValue)
 	}
 
 	bHasPendingChangesInternal = bNewValue;
+	if (UTextBlock* Title = Cast<UTextBlock>(WidgetTree->FindWidget(TEXT("SettingsWindowTitle"))))
+	{
+		Title->SetText(bNewValue ? FText::Format(INVTEXT("{0} *"), WindowTitle) : WindowTitle);
+	}
 	OnPendingSettingsChanged.Broadcast(bHasPendingChangesInternal);
 }
 
 void USettingsWidget::HideSettings()
 {
 	SetVisibility(ESlateVisibility::Collapsed);
+	ReleaseMenuFocus();
 	OnToggleSettings(false);
 	OnCloseSettings();
+}
+
+void USettingsWidget::ReleaseMenuFocus()
+{
+	if (UGameViewportClient* Viewport = GameplayViewport.Get())
+	{
+		Viewport->SetIgnoreInput(false);
+		GameplayViewport.Reset();
+	}
+	if (const TSharedPtr<FSlateUser> User = MenuUser.Pin())
+	{
+		if (const TSharedPtr<SWidget> Previous = FocusBeforeOpen.Pin())
+		{
+			User->SetFocus(Previous.ToSharedRef());
+		}
+		else
+		{
+			User->ClearFocus();
+		}
+		FocusBeforeOpen.Reset();
+		MenuUser.Reset();
+	}
 }
 
 // Bind and set static object delegate
 bool USettingsWidget::TryBindOwner(FSettingsPrimary& Primary)
 {
-	const UObject* FoundContextObj = nullptr;
 	const FSettingFunctionPicker& Owner = Primary.Owner;
-	if (Owner.IsValid())
-	{
-		Primary.OwnerFunc.BindUFunction(Owner.FunctionClass->GetDefaultObject(), Owner.FunctionName);
-		FoundContextObj = Primary.GetSettingOwner(this);
-	}
-
-	if (!FoundContextObj)
-	{
-		if (Owner.IsValid())
-		{
-			// Static context function is set, but returning object is null,
-			// most likely such object is not initialized yet,
-			// defer binding to try to rebind it later
-			DeferredBindingsInternal.AddTag(Primary.Tag);
-		}
-
-		return false;
-	}
-
-	const UClass* ContextClass = FoundContextObj->GetClass();
-	checkf(ContextClass, TEXT("ERROR: [%i] %s:\n'ContextClass' is null!"), __LINE__, *FString(__FUNCTION__));
-
-	// Cache all functions that are contained in returned object
-	Primary.OwnerFunctionList.Reset();
-	for (TFieldIterator<UFunction> It(ContextClass, EFieldIteratorFlags::IncludeSuper); It; ++It)
-	{
-		const UFunction* FunctionIt = *It;
-		if (!FunctionIt)
-		{
-			continue;
-		}
-
-		const FName FunctionNameIt = FunctionIt->GetFName();
-		if (!FunctionNameIt.IsNone())
-		{
-			Primary.OwnerFunctionList.Emplace(FunctionNameIt);
-		}
-	}
-
-	return true;
+	if (!Owner.IsValid()) return false; // Static page headings have no owner.
+	Primary.OwnerFunc.BindUFunction(Owner.FunctionClass->GetDefaultObject(), Owner.FunctionName);
+	if (Primary.GetSettingOwner(this)) return true;
+	DeferredBindingsInternal.AddTag(Primary.Tag);
+	return false;
 }
 
 // Creates new widget based on specified setting class and sets it to specified primary data
@@ -1212,7 +942,9 @@ void USettingsWidget::OpenSettings()
 	SetHasPendingChanges(false);
 
 	SetVisibility(ESlateVisibility::Visible);
+	UpdateScrollBoxesHeight();
 
+	OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Open"));
 	OnToggleSettings(true);
 
 	TryFocusOnUI();
@@ -1241,6 +973,7 @@ void USettingsWidget::AcceptSettings()
 	}
 
 	SaveSettings();
+	OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Confirm"));
 	HideSettings();
 }
 
@@ -1253,35 +986,37 @@ void USettingsWidget::CancelSettings()
 
 	{
 		TGuardValue<bool> NotificationGuard(bSuppressChangeNotificationsInternal, true);
-		for (const FName& OrderedTag : OrderedSettingTagsInternal)
+		CopyUserSettings(*USettingsUtilsLibrary::GetGameUserSettings(), *OpenedGameSettings);
+		for (const auto& Pair : OpenedSettingValuesInternal)
 		{
-			const FString* OpenedValue = OpenedSettingValuesInternal.Find(OrderedTag);
-			FSettingsPicker* Setting = SettingsTableRowsInternal.Find(OrderedTag);
-			FSettingsDataBase* ChosenData = Setting ? Setting->GetChosenSettingsData() : nullptr;
-			if (OpenedValue && Setting && ChosenData && ChosenData->CanUpdateSetting())
-			{
-				ChosenData->SetSettingValue(*this, Setting->PrimaryData.Tag, *OpenedValue);
-			}
+			FSettingsPicker& Row = SettingsTableRowsInternal.FindChecked(Pair.Key);
+			Row.GetChosenSettingsData()->SetSettingValue(*this, Row.PrimaryData.Tag, Pair.Value);
 		}
 	}
 
 	ApplySettings();
 	UpdateAllSettings(false);
 	SetHasPendingChanges(false);
+	OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Cancel"));
 	HideSettings();
 }
 
 void USettingsWidget::RestoreDefaultSettings()
 {
 	UGameUserSettings* GameUserSettings = USettingsUtilsLibrary::GetGameUserSettings();
-	if (!GameUserSettings)
-	{
-		return;
-	}
 
 	GameUserSettings->SetToDefaults();
-	UpdateAllSettings(false);
+	for (const auto& Pair : OpenedSettingValuesInternal)
+	{
+		const auto& Primary = SettingsTableRowsInternal.FindChecked(Pair.Key).PrimaryData;
+		if (!Primary.RestoreDefaultsFunction.IsNone())
+		{
+			UObject* Owner = Primary.GetSettingOwner(this);
+			Owner->ProcessEvent(Owner->FindFunctionChecked(Primary.RestoreDefaultsFunction), nullptr);
+		}
+	}
 	ApplySettings();
+	UpdateAllSettings(false);
 	RefreshPendingChanges();
 }
 
@@ -1306,20 +1041,24 @@ void USettingsWidget::TryFocusOnUI()
 		return;
 	}
 
-	APlayerController* PlayerController = GetOwningPlayer();
-	if (!ensureMsgf(PlayerController, TEXT("ASSERT: [%i] %s:\n'PlayerController' is not valid!"), __LINE__, *FString(__FUNCTION__)))
+	// Keep the caller's mouse capture, cursor and input mode intact.
+	if (!MenuUser.IsValid())
 	{
-		return;
+		const TSharedPtr<FSlateUser> User = GetOwningLocalPlayer()->GetSlateUser();
+		MenuUser = User;
+		FocusBeforeOpen = User->GetFocusedWidget();
+		UGameViewportClient* Viewport = GetWorld()->GetGameViewport();
+		if (!Viewport->IgnoreInput())
+		{
+			GameplayViewport = Viewport;
+			GetOwningPlayer()->FlushPressedKeys();
+			Viewport->SetIgnoreInput(true);
+		}
 	}
 
-	FInputModeGameAndUI GameAndUI;
 	SetIsFocusable(true);
-	GameAndUI.SetWidgetToFocus(TakeWidget());
-	PlayerController->SetInputMode(GameAndUI);
-	PlayerController->SetShowMouseCursor(true);
-	PlayerController->bEnableClickEvents = true;
-	PlayerController->bEnableMouseOverEvents = true;
-	SetKeyboardFocus();
+	SetAllNavigationRules(EUINavigationRule::Wrap, NAME_None);
+	SetUserFocus(GetOwningPlayer());
 }
 
 /* ---------------------------------------------------
@@ -1344,89 +1083,61 @@ bool USettingsWidget::BindSetting(FSettingsPicker& Setting)
 	return false;
 }
 
-/**
- * Macro to create and bind a UI widget.
- * @param Primary				Primary settings for the widget
- * @param Data					Data structure containing widget properties
- * @param GetterFunction		The getter function to bind
- * @param SetterFunction		The setter function to bind
- * @param AdditionalFunctionCalls Any additional function calls needed for specific widgets
- */
-#define BIND_SETTING(Primary, Data, GetterFunction, SetterFunction)                 \
-	do                                                                              \
-	{                                                                               \
-		if (UObject* OwnerObject = Primary.GetSettingOwner(this))                   \
-		{                                                                           \
-			const FName GetterFunctionName = Primary.Getter.FunctionName;           \
-			if (Primary.OwnerFunctionList.Contains(GetterFunctionName))             \
-			{                                                                       \
-				Data.GetterFunction.BindUFunction(OwnerObject, GetterFunctionName); \
-			}                                                                       \
-			const FName SetterFunctionName = Primary.Setter.FunctionName;           \
-			if (Primary.OwnerFunctionList.Contains(SetterFunctionName))             \
-			{                                                                       \
-				Data.SetterFunction.BindUFunction(OwnerObject, SetterFunctionName); \
-			}                                                                       \
-		}                                                                           \
-	} while (0)
-
-// Bind button to own Get/Set delegates
 void USettingsWidget::BindButton(const FSettingsPrimary& Primary, FSettingsButton& Data)
 {
-	BIND_SETTING(Primary, Data, OnButtonPressed, OnButtonPressed);
+	Data.OnButtonPressed.BindUFunction(Primary.GetSettingOwner(this), Primary.Setter.FunctionName);
 }
 
-// Bind checkbox to own Get/Set delegates
 void USettingsWidget::BindCheckbox(const FSettingsPrimary& Primary, FSettingsCheckbox& Data)
 {
-	BIND_SETTING(Primary, Data, OnGetterBool, OnSetterBool);
+	UObject* Owner = Primary.GetSettingOwner(this);
+	Data.OnGetterBool.BindUFunction(Owner, Primary.Getter.FunctionName);
+	Data.OnSetterBool.BindUFunction(Owner, Primary.Setter.FunctionName);
 }
 
-// Bind combobox to own Get/Set delegates
 void USettingsWidget::BindCombobox(const FSettingsPrimary& Primary, FSettingsCombobox& Data)
 {
-	BIND_SETTING(Primary, Data, OnGetterInt, OnSetterInt);
-
-	if (UObject* OwnerObject = Primary.GetSettingOwner(this))
+	UObject* Owner = Primary.GetSettingOwner(this);
+	Data.OnGetterInt.BindUFunction(Owner, Primary.Getter.FunctionName);
+	Data.OnSetterInt.BindUFunction(Owner, Primary.Setter.FunctionName);
+	if (Data.GetMembers.IsValid())
 	{
-		const FName GetMembersFunctionName = Data.GetMembers.FunctionName;
-		if (Primary.OwnerFunctionList.Contains(GetMembersFunctionName))
-		{
-			Data.OnGetMembers.BindUFunction(OwnerObject, GetMembersFunctionName);
-			Data.OnGetMembers.ExecuteIfBound(Data.Members);
-		}
-
-		const FName SetMembersFunctionName = Data.SetMembers.FunctionName;
-		if (Primary.OwnerFunctionList.Contains(SetMembersFunctionName))
-		{
-			Data.OnSetMembers.BindUFunction(OwnerObject, SetMembersFunctionName);
-			Data.OnSetMembers.ExecuteIfBound(Data.Members);
-		}
+		Data.OnGetMembers.BindUFunction(Owner, Data.GetMembers.FunctionName);
+		Data.OnGetMembers.Execute(Data.Members);
+	}
+	if (Data.SetMembers.IsValid())
+	{
+		Data.OnSetMembers.BindUFunction(Owner, Data.SetMembers.FunctionName);
+		Data.OnSetMembers.Execute(Data.Members);
 	}
 }
 
-// Bind slider to own Get/Set delegates
 void USettingsWidget::BindSlider(const FSettingsPrimary& Primary, FSettingsSlider& Data)
 {
-	BIND_SETTING(Primary, Data, OnGetterFloat, OnSetterFloat);
+	UObject* Owner = Primary.GetSettingOwner(this);
+	Data.OnGetterFloat.BindUFunction(Owner, Primary.Getter.FunctionName);
+	Data.OnSetterFloat.BindUFunction(Owner, Primary.Setter.FunctionName);
 }
 
-// Bind simple text to own Get/Set delegates
 void USettingsWidget::BindTextLine(const FSettingsPrimary& Primary, FSettingsTextLine& Data)
 {
-	BIND_SETTING(Primary, Data, OnGetterText, OnSetterText);
+	UObject* Owner = Primary.GetSettingOwner(this);
+	if (Primary.Getter.IsValid()) Data.OnGetterText.BindUFunction(Owner, Primary.Getter.FunctionName);
+	if (Primary.Setter.IsValid()) Data.OnSetterText.BindUFunction(Owner, Primary.Setter.FunctionName);
 }
 
-// Bind text input to own Get/Set delegates
 void USettingsWidget::BindUserInput(const FSettingsPrimary& Primary, FSettingsUserInput& Data)
 {
-	BIND_SETTING(Primary, Data, OnGetterName, OnSetterName);
+	UObject* Owner = Primary.GetSettingOwner(this);
+	Data.OnGetterName.BindUFunction(Owner, Primary.Getter.FunctionName);
+	Data.OnSetterName.BindUFunction(Owner, Primary.Setter.FunctionName);
 }
 
-// Bind custom widget to own Get/Set delegates
 void USettingsWidget::BindCustomWidget(const FSettingsPrimary& Primary, FSettingsCustomWidget& Data)
 {
-	BIND_SETTING(Primary, Data, OnGetterWidget, OnSetterWidget);
+	UObject* Owner = Primary.GetSettingOwner(this);
+	if (Primary.Getter.IsValid()) Data.OnGetterWidget.BindUFunction(Owner, Primary.Getter.FunctionName);
+	if (Primary.Setter.IsValid()) Data.OnSetterWidget.BindUFunction(Owner, Primary.Setter.FunctionName);
 }
 
 // Attempts to rebind those Settings that failed to bind their Getter/Setter functions on initial construct
@@ -1698,6 +1409,7 @@ bool USettingsWidget::BuildSettingsPageLayout()
 	if (UTextBlock* SettingsWindowTitle = Cast<UTextBlock>(
 		WidgetTree->FindWidget(TEXT("SettingsWindowTitle"))))
 	{
+		WindowTitle = SettingsWindowTitle->GetText();
 		SettingsWindowTitle->SetFont(WindowTitleTheme.TextHeaderFont);
 		SettingsWindowTitle->SetColorAndOpacity(WindowTitleTheme.TextHeaderColor);
 	}

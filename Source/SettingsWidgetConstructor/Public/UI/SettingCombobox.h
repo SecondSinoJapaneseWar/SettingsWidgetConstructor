@@ -71,10 +71,6 @@ protected:
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadWrite, Transient, AdvancedDisplay, Category = "SettingSubWidget", meta = (BlueprintProtected, DisplayName = "Combobox Data"))
 	FSettingsCombobox ComboboxDataInternal;
 
-	/** All created comboitem widgets. */
-	UPROPERTY(VisibleInstanceOnly, BlueprintReadWrite, Transient, AdvancedDisplay, Category = "SettingSubWidget", meta = (BlueprintProtected, DisplayName = "Comboitem Widgets"))
-	TArray<TObjectPtr<class USettingComboitem>> ComboitemWidgets;
-
 	/*********************************************************************************************
 	 * Events and overrides
 	 ********************************************************************************************* */
@@ -104,14 +100,10 @@ protected:
 	/** Is overridden to construct the combobox.*/
 	virtual void OnAddSetting(const FSettingsPicker& Setting) override;
 
-	/** Prespawn a new comboitem widget (is not added to the combobox yet). */
-	UFUNCTION(BlueprintCallable, Category = "SettingSubWidget", meta = (BlueprintProtected))
-	void CreateComboitem(const FText& ItemTextValue);
+	/** UComboBoxString stores indices. Members retains the localized labels. */
+	void RebuildOptions();
 
-	/** Is called by an engine on attempting to add own comboitem widget to the combobox.
-	 * Is bound to UComboBoxString::OnGenerateWidgetEvent event. 
-	 * @param ItemTextId The ID of the member that is being constructed, e.g: 2503BD4742C4
-	 * @return Must return the comboitem widget that will be added to the combobox, otherwise engine will create a default one. */
+	/** Generates the selected label or a list row from the member index. */
 	UFUNCTION(BlueprintCallable, Category = "SettingSubWidget", meta = (BlueprintProtected))
 	UWidget* OnConstructComboitem(FString ItemTextId);
 };

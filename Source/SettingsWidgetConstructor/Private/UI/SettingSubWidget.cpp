@@ -230,11 +230,6 @@ void USettingButton::OnAddSetting(const FSettingsPicker& Setting)
 // Called when the Button Widget is pressed
 void USettingButton::OnButtonPressed()
 {
-	if (!SettingsWidgetInternal)
-	{
-		return;
-	}
-
 	SettingsWidgetInternal->SetSettingButtonPressed(GetSettingTag());
 }
 
@@ -247,10 +242,7 @@ void USettingCheckbox::SetCheckboxData(const FSettingsCheckbox& InCheckboxData)
 // Internal function to change the value of this subwidget
 void USettingCheckbox::SetCheckboxValue(bool InValue)
 {
-	if (ensureMsgf(CheckboxWidget, TEXT("ASSERT: [%i] %hs:\n'CheckboxWidget' condition is FALSE"), __LINE__, __FUNCTION__))
-	{
-		CheckboxWidget->SetCheckedState(InValue ? ECheckBoxState::Checked : ECheckBoxState::Unchecked);
-	}
+	CheckboxWidget->SetIsChecked(InValue);
 
 	K2_OnSetCheckboxValue(InValue);
 }
@@ -272,11 +264,6 @@ void USettingCheckbox::NativeConstruct()
 // Called when the checked state has changed
 void USettingCheckbox::OnCheckStateChanged_Implementation(bool bIsChecked)
 {
-	if (!SettingsWidgetInternal)
-	{
-		return;
-	}
-
 	SettingsWidgetInternal->SetSettingCheckbox(GetSettingTag(), bIsChecked);
 }
 
@@ -297,11 +284,12 @@ void USettingSlider::SetSliderData(const FSettingsSlider& InSliderData)
 // Internal function to change the value of this subwidget
 void USettingSlider::SetSliderValue(double InValue)
 {
-	if (ensureMsgf(SliderWidget, TEXT("ERROR: [%i] %hs:\n'SliderWidget' is null!"), __LINE__, __FUNCTION__))
-	{
-		SliderWidget->SetValue(InValue);
-	}
-
+	// UE 5.9 also broadcasts OnValueChanged for programmatic SetValue calls.
+	SliderDataInternal.ChosenValue = InValue;
+	SliderWidget->SetValue(InValue);
+	static const FNumberFormattingOptions PercentFormat = FNumberFormattingOptions().SetMaximumFractionalDigits(0);
+	const FText Value = FText::AsPercent(InValue, &PercentFormat);
+	SetCaptionText(FText::Format(INVTEXT("{0}  {1}"), GetSettingPrimaryRow().Caption, Value));
 	K2_OnSetSliderValue(InValue);
 }
 
@@ -333,12 +321,10 @@ void USettingSlider::OnMouseCaptureEnd()
 // Called when the value is changed by slider or typing
 void USettingSlider::OnValueChanged(float Value)
 {
-	if (!SettingsWidgetInternal)
+	if (Value != static_cast<float>(SliderDataInternal.ChosenValue))
 	{
-		return;
+		SettingsWidgetInternal->SetSettingSlider(GetSettingTag(), Value);
 	}
-
-	SettingsWidgetInternal->SetSettingSlider(GetSettingTag(), Value);
 }
 
 // Is overridden to construct the slider
@@ -485,12 +471,8 @@ void USettingCustomWidget::SetCustomSettingValue_Implementation(const FString& I
 
 void USettingCustomWidget::NotifyCustomSettingChanged()
 {
-	if (USettingsWidget* SettingsWidget = GetSettingsWidget())
-	{
-		SettingsWidget->UpdateSettingsByTags(GetSettingPrimaryRow().SettingsToUpdate);
-		SettingsWidget->OnAnySettingSet(GetSettingPrimaryRow());
-		SettingsWidget->OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Press"));
-	}
+	SettingsWidgetInternal->OnAnySettingSet(GetSettingPrimaryRow());
+	SettingsWidgetInternal->OnPlayUIClickSFX.ExecuteIfBound(this, TEXT("Press"));
 }
 
 // Is overridden to construct the custom widget

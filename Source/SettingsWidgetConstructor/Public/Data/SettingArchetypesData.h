@@ -59,6 +59,9 @@ struct SETTINGSWIDGETCONSTRUCTOR_API FSettingsDataBase
 	/** Base method to Bind setting to specified in table Get/Set delegates, so both methods will be called. */
 	virtual void BindSetting(USettingsWidget& SettingsWidget, const FSettingsPrimary& InOutPrimaryData) PURE_VIRTUAL(FSettingsDataBase::BindSetting,);
 
+	/** Read the bound value into its control without executing the setter. */
+	virtual void RefreshWidget(USettingSubWidget& Widget) {}
+
 	/** Returns true if the settings can be updated on opening the settings widget. */
 	virtual FORCEINLINE bool CanUpdateSetting() const { return true; }
 
@@ -157,6 +160,8 @@ struct SETTINGSWIDGETCONSTRUCTOR_API FSettingsCheckbox : public FSettingsDataBas
 	/** Calls the Set function of the Settings Widget of this setting type. */
 	virtual void SetSettingValue(USettingsWidget& SettingsWidget, const FSettingTag& Tag, const FString& Value) override;
 
+	virtual void RefreshWidget(USettingSubWidget& Widget) override;
+
 	/** Calls the Bind function of the Settings Widget of this setting type. */
 	virtual void BindSetting(USettingsWidget& SettingsWidget, const FSettingsPrimary& PrimaryData) override;
 };
@@ -223,6 +228,8 @@ struct SETTINGSWIDGETCONSTRUCTOR_API FSettingsCombobox : public FSettingsDataBas
 	/** Calls the Set function of the Settings Widget of this setting type. */
 	virtual void SetSettingValue(USettingsWidget& SettingsWidget, const FSettingTag& Tag, const FString& Value) override;
 
+	virtual void RefreshWidget(USettingSubWidget& Widget) override;
+
 	/** Calls the Bind function of the Settings Widget of this setting type. */
 	virtual void BindSetting(USettingsWidget& SettingsWidget, const FSettingsPrimary& PrimaryData) override;
 };
@@ -266,6 +273,8 @@ struct SETTINGSWIDGETCONSTRUCTOR_API FSettingsSlider : public FSettingsDataBase
 
 	/** Calls the Set function of the Settings Widget of this setting type. */
 	virtual void SetSettingValue(USettingsWidget& SettingsWidget, const FSettingTag& Tag, const FString& Value) override;
+
+	virtual void RefreshWidget(USettingSubWidget& Widget) override;
 
 	/** Calls the Bind function of the Settings Widget of this setting type. */
 	virtual void BindSetting(USettingsWidget& SettingsWidget, const FSettingsPrimary& PrimaryData) override;
@@ -315,6 +324,8 @@ struct SETTINGSWIDGETCONSTRUCTOR_API FSettingsTextLine : public FSettingsDataBas
 
 	/** Calls the Set function of the Settings Widget of this setting type. */
 	virtual void SetSettingValue(USettingsWidget& SettingsWidget, const FSettingTag& Tag, const FString& Value) override;
+
+	virtual void RefreshWidget(USettingSubWidget& Widget) override;
 
 	/** Calls the Bind function of the Settings Widget of this setting type. */
 	virtual void BindSetting(USettingsWidget& SettingsWidget, const FSettingsPrimary& PrimaryData) override;
@@ -368,6 +379,8 @@ struct SETTINGSWIDGETCONSTRUCTOR_API FSettingsUserInput : public FSettingsDataBa
 	/** Calls the Set function of the Settings Widget of this setting type. */
 	virtual void SetSettingValue(USettingsWidget& SettingsWidget, const FSettingTag& Tag, const FString& Value) override;
 
+	virtual void RefreshWidget(USettingSubWidget& Widget) override;
+
 	/** Calls the Bind function of the Settings Widget of this setting type. */
 	virtual void BindSetting(USettingsWidget& SettingsWidget, const FSettingsPrimary& PrimaryData) override;
 };
@@ -412,6 +425,8 @@ struct SETTINGSWIDGETCONSTRUCTOR_API FSettingsCustomWidget : public FSettingsDat
 
 	/** Calls the Set function of the Settings Widget of this setting type. */
 	virtual void SetSettingValue(USettingsWidget& SettingsWidget, const FSettingTag& Tag, const FString& Value) override;
+
+	virtual void RefreshWidget(USettingSubWidget& Widget) override;
 
 	/** Calls the Bind function of the Settings Widget of this setting type. */
 	virtual void BindSetting(USettingsWidget& SettingsWidget, const FSettingsPrimary& PrimaryData) override;
